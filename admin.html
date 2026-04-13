@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Administrador — Laboratorio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <div class="page">
+
+    <header class="header">
+      <div class="header-icon">📋</div>
+      <div>
+        <h1 class="header-title">Panel de Administrador</h1>
+        <p class="header-sub" id="fecha-display">Cargando...</p>
+      </div>
+      <div style="display:flex; gap:10px; align-items:center; margin-left:auto;">
+        <button class="btn-export" onclick="exportCSV()">⬇ Exportar CSV</button>
+        <a href="index.html" class="btn-back">← Volver</a>
+      </div>
+    </header>
+
+    <main class="main">
+
+      <!-- Resumen de estado actual -->
+      <div class="status-section">
+        <h2 class="section-title">Estado actual del laboratorio</h2>
+        <div class="pc-status-grid" id="pc-status-grid">
+          <!-- Generado con JS -->
+        </div>
+      </div>
+
+      <!-- Estadísticas -->
+      <div class="stats-row">
+        <div class="stat-box">
+          <div class="stat-label">Total registros</div>
+          <div class="stat-value" id="s-total">—</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Sesiones activas ahora</div>
+          <div class="stat-value" id="s-activas">—</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">Registros hoy</div>
+          <div class="stat-value" id="s-hoy">—</div>
+        </div>
+        <div class="stat-box">
+          <div class="stat-label">PC más usada</div>
+          <div class="stat-value" id="s-pc">—</div>
+        </div>
+      </div>
+
+      <!-- Tabla de registros -->
+      <div class="table-section">
+        <div class="table-header">
+          <h2 class="section-title" style="margin:0">Historial de registros</h2>
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <input class="search-input" type="text" id="search-input" placeholder="🔍 Buscar nombre o PC..." oninput="filtrar()"/>
+            <select class="filter-select" id="filter-pc" onchange="filtrar()">
+              <option value="">Todas las PCs</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="table-wrapper">
+          <table id="tabla">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Nombre</th>
+                <th>Computadora</th>
+                <th>Fecha</th>
+                <th>Hora entrada</th>
+                <th>Hora salida</th>
+                <th>Estado</th>
+              </tr>
+            </thead>
+            <tbody id="tabla-body">
+              <tr><td colspan="7" class="table-empty">Cargando registros...</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p class="table-count" id="table-count">—</p>
+      </div>
+
+    </main>
+
+  </div>
+
+  <!-- =============================================
+       FIREBASE — CAMBIA ESTOS VALORES POR LOS TUYOS
+       ============================================= -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import { getFirestore, collection, onSnapshot, query, orderBy, where }
+      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    // 🔴 Misma config que index.html
+    const firebaseConfig = {
+      apiKey:            "AIzaSyCydejNZZW9aqTSUcI4ioKe-cAaHQ3Grn0",
+      authDomain:        "laboratorio-computo-2e5d6.firebaseapp.com",
+      projectId:         "laboratorio-computo-2e5d6",
+      storageBucket:     "laboratorio-computo-2e5d6.firebasestorage.app",
+      messagingSenderId: "633621086715",
+      appId:             "1:633621086715:web:bcba60b5cf9b377ca5cb5e"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db  = getFirestore(app);
+
+    const PCS = [
+      "PC-01","PC-02","PC-03","PC-04",
+      "PC-05","PC-06","PC-07","PC-08"
+    ];
+
+    let todosLosRegistros = [];
+    let activasAhora      = {};
+
+    // ─── Reloj ────────────────────────────────────────────────────
+    function actualizarReloj() {
+      const ahora = new Date();
+      document.getElementById("fecha-display").textContent =
+        ahora.toLocaleDateString("es-MX", { weekday:"long", year:"numeric", month:"long", day:"numeric" });
+    }
+    actualizarReloj();
+
+    // ─── Escuchar sesiones activas ────────────────────────────────
+    const qActivas = query(collection(db, "sesiones"), where("activa", "==", true));
+    onSnapshot(qActivas, (snap) => {
+      activasAhora = {};
+      snap.docs.forEach(d => { activasAhora[d.data().computadora] = d.data().nombre; });
+      renderStatusGrid();
+      document.getElementById("s-activas").textContent = Object.keys(activasAhora).length;
+    });
+
+    // ─── Escuchar historial completo ──────────────────────────────
+    const qHist = query(collection(db, "sesiones"), orderBy("timestamp", "desc"));
+    onSnapshot(qHist, (snap) => {
+      todosLosRegistros = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      actualizarStats();
+      actualizarFiltroPC();
+      filtrar();
+    }, (err) => {
+      console.error(err);
+      document.getElementById("tabla-body").innerHTML =
+        `<tr><td colspan="7" class="table-empty" style="color:#e24b4a">❌ Error al conectar con Firebase</td></tr>`;
+    });
+
+    // ─── Status grid (mapa visual del lab) ───────────────────────
+    function renderStatusGrid() {
+      const grid = document.getElementById("pc-status-grid");
+      grid.innerHTML = PCS.map(pc => {
+        const nombre = activasAhora[pc];
+        return nombre
+          ? `<div class="pc-status-card busy">
+               <div class="psc-icon">🔴</div>
+               <div class="psc-name">${pc}</div>
+               <div class="psc-user">${escapeHtml(nombre)}</div>
+             </div>`
+          : `<div class="pc-status-card free">
+               <div class="psc-icon">🟢</div>
+               <div class="psc-name">${pc}</div>
+               <div class="psc-user">Libre</div>
+             </div>`;
+      }).join("");
+    }
+
+    // ─── Stats ────────────────────────────────────────────────────
+    function actualizarStats() {
+      document.getElementById("s-total").textContent = todosLosRegistros.length;
+      const hoy = new Date().toLocaleDateString("es-MX");
+      const hoyCount = todosLosRegistros.filter(r => r.fecha === hoy).length;
+      document.getElementById("s-hoy").textContent = hoyCount;
+
+      const pcCount = {};
+      todosLosRegistros.forEach(r => { pcCount[r.computadora] = (pcCount[r.computadora]||0) + 1; });
+      const topPC = Object.entries(pcCount).sort((a,b)=>b[1]-a[1])[0];
+      document.getElementById("s-pc").textContent = topPC ? topPC[0] : "—";
+    }
+
+    function actualizarFiltroPC() {
+      const pcs = [...new Set(todosLosRegistros.map(r => r.computadora))].sort();
+      const sel = document.getElementById("filter-pc");
+      const actual = sel.value;
+      sel.innerHTML = '<option value="">Todas las PCs</option>';
+      pcs.forEach(pc => {
+        const o = document.createElement("option");
+        o.value = pc; o.textContent = pc;
+        if (pc === actual) o.selected = true;
+        sel.appendChild(o);
+      });
+    }
+
+    // ─── Filtrar y renderizar tabla ───────────────────────────────
+    window.filtrar = function () {
+      const texto = document.getElementById("search-input").value.toLowerCase();
+      const pc    = document.getElementById("filter-pc").value;
+
+      const filtrados = todosLosRegistros.filter(r => {
+        const mTexto = !texto || r.nombre?.toLowerCase().includes(texto) || r.computadora?.toLowerCase().includes(texto);
+        const mPC    = !pc || r.computadora === pc;
+        return mTexto && mPC;
+      });
+
+      const tbody = document.getElementById("tabla-body");
+
+      if (filtrados.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="table-empty">Sin resultados</td></tr>`;
+      } else {
+        tbody.innerHTML = filtrados.map((r, i) => {
+          const activa = r.activa === true;
+          return `<tr class="${activa ? 'row-active' : ''}">
+            <td class="td-num">${i + 1}</td>
+            <td class="td-nombre">${escapeHtml(r.nombre||"—")}</td>
+            <td><span class="tag-pc">${escapeHtml(r.computadora||"—")}</span></td>
+            <td class="td-muted">${escapeHtml(r.fecha||"—")}</td>
+            <td>${escapeHtml(r.hora||"—")}</td>
+            <td class="td-muted">${r.horaFin ? escapeHtml(r.horaFin) : "—"}</td>
+            <td>${activa ? '<span class="tag-active">● En uso</span>' : '<span class="tag-done">Finalizado</span>'}</td>
+          </tr>`;
+        }).join("");
+      }
+
+      document.getElementById("table-count").textContent =
+        `Mostrando ${filtrados.length} de ${todosLosRegistros.length} registros`;
+    };
+
+    // ─── Exportar CSV ─────────────────────────────────────────────
+    window.exportCSV = function () {
+      const rows = [["#","Nombre","Computadora","Fecha","Hora entrada","Hora salida","Estado"]];
+      todosLosRegistros.forEach((r, i) => {
+        rows.push([i+1, r.nombre, r.computadora, r.fecha, r.hora, r.horaFin||"", r.activa ? "En uso" : "Finalizado"]);
+      });
+      const csv  = rows.map(r => r.map(c => `"${c}"`).join(",")).join("\n");
+      const blob = new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8;" });
+      const url  = URL.createObjectURL(blob);
+      const a    = document.createElement("a");
+      a.href = url;
+      a.download = `registros_lab_${new Date().toISOString().slice(0,10)}.csv`;
+      a.click();
+    };
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g,"&amp;").replace(/</g,"&lt;")
+        .replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Laboratorio de Cómputo</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <div class="page">
+
+    <header class="header">
+      <div class="header-icon">🖥️</div>
+      <div>
+        <h1 class="header-title">Laboratorio de Cómputo</h1>
+        <p class="header-sub" id="fecha-display">Cargando fecha...</p>
+      </div>
+      <div class="header-time" id="hora-display">--:--</div>
+    </header>
+
+    <main class="main">
+
+      <!-- PASO 1: Seleccionar PC -->
+      <section class="step-card">
+        <div class="step-num">1</div>
+        <h2 class="step-title">¿En qué computadora estás?</h2>
+        <p class="step-hint">Las computadoras en gris ya están ocupadas</p>
+        <div class="pc-grid" id="pc-grid">
+          <!-- Se genera con JS -->
+        </div>
+      </section>
+
+      <!-- PASO 2: Escribir nombre -->
+      <section class="step-card" id="step2" style="opacity:0.4; pointer-events:none;">
+        <div class="step-num">2</div>
+        <h2 class="step-title">¿Cuál es tu nombre?</h2>
+        <input
+          class="name-input"
+          type="text"
+          id="nombre"
+          placeholder="Escribe tu nombre completo..."
+          autocomplete="off"
+          maxlength="60"
+        />
+        <button class="btn-primary" id="btn-registrar" onclick="registrar()">
+          ✅ Registrar mi uso
+        </button>
+      </section>
+
+      <!-- Estado: sesión activa -->
+      <div class="session-active" id="session-active" style="display:none;">
+        <div class="session-icon">✅</div>
+        <div class="session-info">
+          <p class="session-name" id="session-name">—</p>
+          <p class="session-detail" id="session-detail">—</p>
+        </div>
+        <button class="btn-release" onclick="liberarPC()">
+          Liberar computadora
+        </button>
+      </div>
+
+    </main>
+
+    <footer class="footer">
+      <a href="admin.html" class="footer-link">Ver registros (administrador) →</a>
+    </footer>
+  </div>
+
+  <!-- Toast -->
+  <div class="toast" id="toast">
+    <span id="toast-msg">Mensaje</span>
+  </div>
+
+  <!-- =============================================
+       FIREBASE — CAMBIA ESTOS VALORES POR LOS TUYOS
+       ============================================= -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+    import { getFirestore, collection, addDoc, doc, updateDoc, serverTimestamp, onSnapshot, query, where, orderBy }
+      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+    // 🔴 Pega aquí tu configuración de Firebase
+    const firebaseConfig = {
+      apiKey:            "AIzaSyCydejNZZW9aqTSUcI4ioKe-cAaHQ3Grn0",
+      authDomain:        "laboratorio-computo-2e5d6.firebaseapp.com",
+      projectId:         "laboratorio-computo-2e5d6",
+      storageBucket:     "laboratorio-computo-2e5d6.firebasestorage.app",
+      messagingSenderId: "633621086715",
+      appId:             "1:633621086715:web:bcba60b5cf9b377ca5cb5e"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db  = getFirestore(app);
+
+    // 🔴 Cambia los nombres de tus computadoras aquí
+    const PCS = [
+      "PC-01","PC-02","PC-03","PC-04",
+      "PC-05","PC-06","PC-07","PC-08"
+    ];
+
+    let pcSeleccionada    = null;
+    let sesionActivaId    = null;   // ID del doc en Firestore de la sesión activa local
+    let ocupadasEnTiempo  = {};     // { "PC-01": { nombre, docId }, ... }
+
+    // ─── Guardar sesión en localStorage ──────────────────────────
+    function guardarSesion(docId, nombre, pc) {
+      localStorage.setItem("sesion", JSON.stringify({ docId, nombre, pc }));
+    }
+    function cargarSesion() {
+      try { return JSON.parse(localStorage.getItem("sesion")); } catch { return null; }
+    }
+    function limpiarSesion() {
+      localStorage.removeItem("sesion");
+    }
+
+    // ─── Reloj ────────────────────────────────────────────────────
+    function actualizarReloj() {
+      const ahora = new Date();
+      document.getElementById("fecha-display").textContent =
+        ahora.toLocaleDateString("es-MX", { weekday:"long", year:"numeric", month:"long", day:"numeric" });
+      document.getElementById("hora-display").textContent =
+        ahora.toLocaleTimeString("es-MX", { hour:"2-digit", minute:"2-digit" });
+    }
+    actualizarReloj();
+    setInterval(actualizarReloj, 1000);
+
+    // ─── Escuchar sesiones activas en tiempo real ─────────────────
+    const qActivas = query(collection(db, "sesiones"), where("activa", "==", true));
+    onSnapshot(qActivas, (snap) => {
+      ocupadasEnTiempo = {};
+      snap.docs.forEach(d => {
+        const datos = d.data();
+        ocupadasEnTiempo[datos.computadora] = { nombre: datos.nombre, docId: d.id };
+      });
+      renderPCs();
+      verificarSesionLocal();
+    });
+
+    // ─── Renderizar grid de PCs ───────────────────────────────────
+    function renderPCs() {
+      const grid = document.getElementById("pc-grid");
+      grid.innerHTML = "";
+
+      PCS.forEach(pc => {
+        const ocupada = ocupadasEnTiempo[pc];
+        const esMia   = sesionActivaId && ocupada && ocupada.docId === sesionActivaId;
+
+        const btn = document.createElement("button");
+        btn.className = "pc-btn";
+
+        if (esMia) {
+          btn.classList.add("pc-mine");
+          btn.innerHTML = `<span class="pc-icon">🖥️</span><span class="pc-name">${pc}</span><span class="pc-status mine">Tú</span>`;
+        } else if (ocupada) {
+          btn.classList.add("pc-busy");
+          btn.disabled = true;
+          btn.innerHTML = `<span class="pc-icon">🖥️</span><span class="pc-name">${pc}</span><span class="pc-status busy">Ocupada</span>`;
+        } else {
+          btn.classList.add("pc-free");
+          btn.innerHTML = `<span class="pc-icon">🖥️</span><span class="pc-name">${pc}</span><span class="pc-status free">Libre</span>`;
+          btn.onclick = () => elegirPC(pc, btn);
+        }
+
+        if (pc === pcSeleccionada && !ocupada) btn.classList.add("selected");
+        grid.appendChild(btn);
+      });
+    }
+
+    function elegirPC(pc, btn) {
+      if (sesionActivaId) return; // Ya hay sesión activa
+      pcSeleccionada = pc;
+      document.querySelectorAll(".pc-btn").forEach(b => b.classList.remove("selected"));
+      btn.classList.add("selected");
+
+      // Activar paso 2
+      const paso2 = document.getElementById("step2");
+      paso2.style.opacity = "1";
+      paso2.style.pointerEvents = "auto";
+      document.getElementById("nombre").focus();
+    }
+
+    // ─── Registrar ────────────────────────────────────────────────
+    window.registrar = async function () {
+      const nombre = document.getElementById("nombre").value.trim();
+      if (!nombre)        { showToast("⚠️ Escribe tu nombre primero"); return; }
+      if (!pcSeleccionada){ showToast("⚠️ Selecciona una computadora"); return; }
+      if (ocupadasEnTiempo[pcSeleccionada]) { showToast("⚠️ Esa PC ya está ocupada"); renderPCs(); return; }
+
+      const btn = document.getElementById("btn-registrar");
+      btn.disabled = true;
+      btn.textContent = "Registrando...";
+
+      const ahora = new Date();
+
+      try {
+        // Crear sesión activa
+        const docRef = await addDoc(collection(db, "sesiones"), {
+          nombre:      nombre,
+          computadora: pcSeleccionada,
+          fecha:       ahora.toLocaleDateString("es-MX"),
+          hora:        ahora.toLocaleTimeString("es-MX"),
+          activa:      true,
+          timestamp:   serverTimestamp()
+        });
+
+        sesionActivaId = docRef.id;
+        guardarSesion(docRef.id, nombre, pcSeleccionada);
+        mostrarSesionActiva(nombre, pcSeleccionada, ahora.toLocaleTimeString("es-MX"));
+        showToast(`✅ ¡Listo, ${nombre}!`);
+
+      } catch (err) {
+        console.error(err);
+        showToast("❌ Error al guardar. Revisa Firebase.");
+      }
+
+      btn.disabled = false;
+      btn.textContent = "✅ Registrar mi uso";
+    };
+
+    // ─── Liberar PC ───────────────────────────────────────────────
+    window.liberarPC = async function () {
+      if (!sesionActivaId) return;
+      if (!confirm("¿Confirmas que ya terminaste de usar la computadora?")) return;
+
+      try {
+        await updateDoc(doc(db, "sesiones", sesionActivaId), { activa: false });
+        sesionActivaId = null;
+        limpiarSesion();
+        ocultarSesionActiva();
+        pcSeleccionada = null;
+        showToast("👋 ¡Hasta luego! Computadora liberada.");
+      } catch (err) {
+        console.error(err);
+        showToast("❌ Error al liberar. Inténtalo de nuevo.");
+      }
+    };
+
+    // ─── UI: mostrar / ocultar sesión activa ──────────────────────
+    function mostrarSesionActiva(nombre, pc, hora) {
+      document.getElementById("session-active").style.display = "flex";
+      document.getElementById("session-name").textContent = nombre;
+      document.getElementById("session-detail").textContent = `${pc} · desde las ${hora}`;
+      document.getElementById("step2").style.display = "none";
+      document.querySelectorAll(".pc-btn.selected").forEach(b => b.classList.remove("selected"));
+    }
+
+    function ocultarSesionActiva() {
+      document.getElementById("session-active").style.display = "none";
+      document.getElementById("step2").style.display = "block";
+      document.getElementById("step2").style.opacity = "0.4";
+      document.getElementById("step2").style.pointerEvents = "none";
+      document.getElementById("nombre").value = "";
+    }
+
+    // ─── Verificar si hay sesión guardada localmente ──────────────
+    function verificarSesionLocal() {
+      const sesion = cargarSesion();
+      if (!sesion) return;
+
+      // Verificar que la sesión sigue activa en Firebase
+      const enFirebase = ocupadasEnTiempo[sesion.pc];
+      if (enFirebase && enFirebase.docId === sesion.docId) {
+        sesionActivaId = sesion.docId;
+        mostrarSesionActiva(sesion.nombre, sesion.pc, "—");
+      } else {
+        // La sesión ya no existe (fue liberada desde otro lado o expiró)
+        limpiarSesion();
+        sesionActivaId = null;
+      }
+    }
+
+    // ─── Toast ────────────────────────────────────────────────────
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      document.getElementById("toast-msg").textContent = msg;
+      t.classList.add("show");
+      setTimeout(() => t.classList.remove("show"), 3200);
+    }
+  </script>
+</body>
+</html>
